@@ -1,0 +1,19 @@
+{
+  "name": "sichang-ai",
+  "owner": {
+    "name": "思畅 AI",
+    "url": "https://sichang.xyz"
+  },
+  "metadata": {
+    "description": "思畅 AI 开发者 API 的 Agent Skills"
+  },
+  "plugins": [
+    {
+      "name": "sichang",
+      "description": "用思畅 AI 开发者 API 生成图片、视频与文本对话",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/sichang-api"]
+    }
+  ]
+}

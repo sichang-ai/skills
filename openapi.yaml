@@ -1,0 +1,559 @@
+openapi: 3.1.0
+info:
+  title: 思畅 AI 开发者 API
+  version: "1"
+  termsOfService: https://sichang.xyz/developers/terms
+  description: |
+    用 API Key 调用思畅的图片、视频生成与文本对话。OpenAI 兼容客户端(文本对话)的 Base URL 填
+    `https://api.sichang.xyz/v1`;下文的 REST 路径(如 `/v1/me`)相对于 `https://api.sichang.xyz`。全部 JSON,
+    `Authorization: Bearer sc_...`。图片与视频积分与网页同价,文本对话按 token 计费(单价见 /v1/models)。产物 URL 为 15 分钟预签名,拿到就下载。
+    完整说明与给 Agent 的 SKILL 见 https://sichang.xyz/developers 。
+servers:
+  - url: https://api.sichang.xyz
+tags:
+  - name: account
+  - name: image
+  - name: video
+  - name: chat
+  - name: jobs
+security:
+  - bearer: []
+paths:
+  /v1/me:
+    get:
+      tags: [account]
+      summary: 自检:余额、订阅、当前 key 与限额
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Me" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/models:
+    get:
+      tags: [image, video, chat]
+      summary: 模型目录(与网页端同一公开投影)
+      parameters:
+        - name: type
+          in: query
+          required: false
+          description: 不传则返回全部目录
+          schema: { type: string, enum: [image, video, chat] }
+      responses:
+        "200":
+          description: 'type=image 时为 `{ models, defaultModelId, defaultEditModelId }`,type=video 时为 `{ models, minCredits }`,type=chat 时为 `{ models }`(每个模型带思考字段:`supportsReasoning` 是否支持思考,`reasoningDefault` 不传参数时默认开还是关,`reasoningEfforts` 可选档位(缺省表示不开放档位),`reasoningDefaultEffort` 开着且没给档位时用的档位(可能缺省);传法见 /v1/chat/completions 与 /v1/messages);不传 type 时为 `{ image, video, chat, object: "list", data }`,其中 `object`/`data` 是 OpenAI 列表格式(只含聊天模型),供 OpenAI 兼容客户端拉模型列表'
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/uploads:
+    post:
+      tags: [image, video]
+      summary: 签发直传 R2 的 PUT 预签名 URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, target, contentType, size]
+              properties:
+                kind: { type: string, enum: [image, audio, video] }
+                target: { type: string, enum: [image, video], description: "image → 图片编辑输入;video → 视频页素材。target=image 只接受 kind=image。" }
+                contentType: { type: string, example: image/png }
+                size: { type: integer, description: "字节数;必须与随后 PUT 的对象大小完全一致" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key, uploadUrl, expiresAt]
+                properties:
+                  key: { type: string, example: "video-inputs/{userId}/{uuid}.png" }
+                  uploadUrl: { type: string, format: uri }
+                  expiresAt: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/images:
+    post:
+      tags: [image]
+      summary: 提交图片生成 / 编辑(异步,202)
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt, model]
+              properties:
+                prompt: { type: string, maxLength: 2500 }
+                model: { type: string, description: "GET /v1/models?type=image 里的 id;inputs 非空时必须是 kind=edit 的模型" }
+                aspectRatio: { type: string, description: "缺省取该模型目录里的第一个可选值" }
+                resolution: { type: string, description: "缺省取该模型目录里的第一个可选值" }
+                quality: { type: string }
+                safeMode: { type: boolean, default: false }
+                aiEnhance: { type: boolean, default: false, description: "提示词 AI 增强;增强结果同样过审" }
+                inputs:
+                  type: array
+                  maxItems: 3
+                  description: "非空 → 编辑路径。key 来自 POST /v1/uploads(target=image),creationId 是你已有作品的 job id"
+                  items:
+                    oneOf:
+                      - type: object
+                        required: [key]
+                        properties:
+                          key: { type: string }
+                      - type: object
+                        required: [creationId]
+                        properties:
+                          creationId: { type: string }
+                sessionId: { type: string, nullable: true }
+      responses:
+        "202":
+          description: 已受理,轮询 GET /v1/jobs/{id}
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobEnvelope" }
+        "200":
+          description: "幂等回放(响应头 `Idempotent-Replayed: true`)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobEnvelope" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/videos:
+    post:
+      tags: [video]
+      summary: 提交视频生成(异步,202)
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt, model]
+              properties:
+                prompt: { type: string, maxLength: 2500 }
+                model: { type: string }
+                duration: { type: string, example: "5s", description: "取 GET /v1/models?type=video 里该模型 durations 的原值,如 5s" }
+                resolution: { type: string, example: 720p }
+                aspectRatio: { type: string, example: "16:9" }
+                audio: { type: boolean }
+                negativePrompt: { type: string }
+                imageKey: { type: string, nullable: true, description: "image-to-video 的首帧;POST /v1/uploads target=video kind=image" }
+                audioKey: { type: string, nullable: true }
+                referenceImageKeys:
+                  type: array
+                  items: { type: string }
+                videoKey: { type: string, nullable: true, description: "video-extend / video-edit 的源视频(与 sourceJobId 二选一)" }
+                sourceJobId: { type: string, nullable: true }
+                sessionId: { type: string, nullable: true }
+      responses:
+        "202":
+          description: 已受理
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobEnvelope" }
+        "200":
+          description: "幂等回放(响应头 `Idempotent-Replayed: true`)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobEnvelope" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/chat/completions:
+    post:
+      tags: [chat]
+      summary: 文本对话(OpenAI 兼容)
+      description: |
+        OpenAI Chat Completions 的子集。按 token 计费(积分 / 百万 token,单价见 GET /v1/models?type=chat 的 pricing),请求前按估算预扣(余额不够全额时,只要够「输入全按缓存价」估出的下限,就押上全部余额)、结束后按实际 token 多退少补,不足 1 积分的零头累计到下次;不含网页的每日免费额度。首 token 前失败自动全额退;非流式请求上游中途断开也全额退(此时不返回任何内容);流式已开始输出后断开按已产生的 token 结算。
+        content 为字符串或分段数组(assistant 带 tool_calls 时可为 null)。image_url 分段(data URL 或 http 链接)原样交给模型;能看图的是 GLM 5.3 Flash(`z-ai/glm-5.3-flash-uncensored`)、DeepSeek V4.1 Flash(`deepseek-v4-1-flash`)、DeepSeek V4.1 Flash 无审查版(`deepseek-v4-1-flash-uncensored`)、Gemma 4(`gemma-4-uncensored`),其余模型被上游拒绝时自动把图片换成「[图片已省略:当前模型不支持图片输入]」重试一次,不报错。tool 消息里的图片会挪进紧随其后的一条 user 消息。file 分段换成「[文档已省略:API 暂不支持文档输入]」。上下文上限按模型(/v1/models 的 contextWindow 扣除本次输出上限);max_tokens / max_completion_tokens 超过模型最大输出时按最大输出截断(见 /docs/models/chat 各模型页)。思考:接受 `reasoning_effort`(none / minimal / low / medium / high / xhigh)与 OpenRouter 写法的 `reasoning: { enabled, effort, max_tokens, exclude }`,两者同时给以 `reasoning_effort` 为准;不支持思考的模型会忽略这些参数,不报错,档位会就近映射到模型实际提供的档位。每个模型是否支持、不传时默认开还是关、可选档位与默认档位见 `GET /v1/models?type=chat` 的 `supportsReasoning` / `reasoningDefault` / `reasoningEfforts` / `reasoningDefaultEffort`。上游产出思考时,回复里返回 `reasoning_content`(非流式在 `message` 上,流式在 `delta` 上),它不计入 `content`;上游报告了思考 token 数时,`usage.completion_tokens_details.reasoning_tokens` 原样透传;`reasoning.exclude: true` 则不返回思考文本。思考 token 按输出价计费,已包含在 `completion_tokens` 里。个别模型关闭思考后仍可能有少量思考。supportsTools 为 true 的模型支持 tools / tool_choice / parallel_tool_calls 与 tool 角色消息;仍不支持 functions / function_call / response_format。
+        联网搜索:请求里带 `web_search_options: {}`(可选 `max_uses`,1~3,默认 3)或 `plugins: [{"id":"web"}]` 开启,默认不开;仅 `GET /v1/models?type=chat` 里 `supportsWebSearch` 为 true 的模型可用,其余模型传了会 400。回复的 `choices[0].message.annotations` 带 `url_citation`(`url_citation.url` / `title`),`usage.server_tool_use.web_search_requests` 是本次实际搜索次数。**实际搜了才收**:我们自己的搜索工具每次搜索 3 积分,与 token 费合并进同一笔结算;上游原生搜索的模型,回复带来源时按一次(3 积分)收,没带来源不收。
+        请求体超过 4.5 MB 会被平台直接拒绝,返回 HTTP 413(纯文本,不是本 API 的 JSON 错误体)。
+        不支持 response_format / n>1 / logprobs。stream=true 时为 SSE,以 `data: [DONE]` 结束;
+        流中途上游断开会收到一个 `data: {"error":{...}}` 事件且没有 [DONE]。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, messages]
+              properties:
+                model: { type: string, description: "见 GET /v1/models?type=chat" }
+                messages:
+                  type: array
+                  items:
+                    type: object
+                    required: [role]
+                    properties:
+                      role: { type: string, enum: [system, developer, user, assistant, tool] }
+                      tool_call_id: { type: string, description: "role=tool 时必填,对应 assistant.tool_calls[].id" }
+                      tool_calls:
+                        type: array
+                        description: "assistant 消息携带的工具调用(此时 content 可为 null 或省略)"
+                        items:
+                          type: object
+                          required: [id, type, function]
+                          properties:
+                            id: { type: string }
+                            type: { type: string, enum: [function] }
+                            function:
+                              type: object
+                              required: [name, arguments]
+                              properties:
+                                name: { type: string }
+                                arguments: { type: string, description: "JSON 字符串" }
+                      content:
+                        description: "字符串或 text 分段数组;assistant 带 tool_calls 时可为 null / 省略,其余角色必填"
+                        nullable: true
+                        oneOf:
+                          - { type: string }
+                          - type: array
+                            items:
+                              type: object
+                              required: [type, text]
+                              properties:
+                                type: { type: string, enum: [text] }
+                                text: { type: string }
+                reasoning_effort:
+                  type: string
+                  enum: [none, minimal, low, medium, high, xhigh, max]
+                  description: "思考档位:none 关闭思考,其余开启并就近映射到模型提供的档位(minimal 按 low,xhigh 按最高档)。不支持思考的模型忽略;取值不认识时也忽略,不报错"
+                reasoning:
+                  type: object
+                  description: "OpenRouter 写法。不支持思考的模型忽略;与 reasoning_effort 同时给时以 reasoning_effort 为准"
+                  properties:
+                    enabled: { type: boolean, description: "false 关闭思考;true 按模型默认档位开启" }
+                    effort: { type: string, enum: [none, minimal, low, medium, high, xhigh] }
+                    max_tokens: { type: integer, minimum: 1, description: "思考预算,折算成档位:小于 4096 为 low,4096~16384 为 medium,更高为 high" }
+                    exclude: { type: boolean, description: "true 时不返回思考文本(模型仍会思考,思考 token 照常计费)" }
+                web_search_options:
+                  type: object
+                  description: "开启联网搜索(与 plugins 二选一,同时给以本字段为准);仅 supportsWebSearch=true 的模型可用。实际搜了才收费:每次搜索 3 积分"
+                  properties:
+                    max_uses: { type: integer, minimum: 1, maximum: 3, description: "本条回复最多搜索次数,默认 3,超过 3 按 3" }
+                plugins:
+                  type: array
+                  description: "OpenRouter 写法:含 {id: web} 即开启联网搜索,效果同 web_search_options: {}"
+                  items:
+                    type: object
+                    properties:
+                      id: { type: string }
+                tools:
+                  type: array
+                  description: "仅 supportsTools=true 的模型可用"
+                  items:
+                    type: object
+                    required: [type, function]
+                    properties:
+                      type: { type: string, enum: [function] }
+                      function:
+                        type: object
+                        required: [name]
+                        properties:
+                          name: { type: string, pattern: "^[a-zA-Z0-9_-]{1,64}$" }
+                          description: { type: string }
+                          parameters: { type: object, additionalProperties: true, description: "JSON Schema" }
+                tool_choice:
+                  description: "未提供 tools 时被忽略(required / 指名函数则报 400)"
+                  oneOf:
+                    - { type: string, enum: [auto, none, required] }
+                    - type: object
+                      required: [type, function]
+                      properties:
+                        type: { type: string, enum: [function] }
+                        function:
+                          type: object
+                          required: [name]
+                          properties:
+                            name: { type: string }
+                parallel_tool_calls: { type: boolean, description: "未提供 tools 时被忽略" }
+                stream: { type: boolean, default: false }
+                stream_options:
+                  type: object
+                  properties:
+                    include_usage: { type: boolean }
+                temperature: { type: number, minimum: 0, maximum: 2 }
+                top_p: { type: number, minimum: 0, maximum: 1 }
+                max_tokens: { type: integer, minimum: 1 }
+                max_completion_tokens: { type: integer, minimum: 1 }
+                stop:
+                  oneOf:
+                    - { type: string }
+                    - { type: array, maxItems: 4, items: { type: string } }
+      responses:
+        "200":
+          description: stream=false 时为 chat.completion 对象(usage 恒带;模型调用工具时 choices[0].message.tool_calls 非空、finish_reason=tool_calls);stream=true 时为 text/event-stream 的 chat.completion.chunk(工具调用以 choices[0].delta.tool_calls 分片下发)
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+            text/event-stream:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "402": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/messages:
+    post:
+      tags: [chat]
+      summary: Anthropic Messages 兼容的文本对话(Claude Code)
+      description: |
+        Anthropic Messages API 的子集,供 Claude Code 等 Anthropic 客户端使用;鉴权可用 `x-api-key` 或 `Authorization: Bearer`。
+        与 /v1/chat/completions 共用模型、计费(按 token)、审核、并发与上下文上限。`claude-*` 模型名会映射到后台设定的默认编程 / 快速模型,回复里回显原名。
+        支持 system、text、tool_use / tool_result 工具往返、tools(input_schema)、tool_choice、stop_sequences、stream(SSE:message_start / content_block_* / message_delta / message_stop / ping)。
+        image 块(base64 / url)转成 image_url 透传,规则同 /v1/chat/completions(tool_result 中的图片挪进其后的 user 消息);文档块以占位文本替代;Anthropic 服务端工具(web_search 等带 type 的工具)会被忽略;思考:接受 `thinking`(`{type:"enabled", budget_tokens}` / `{type:"adaptive"}` / `{type:"disabled"}`)与 `output_config.effort`(low / medium / high / xhigh / max)。**没有 `thinking` 字段就是不思考**(与 Anthropic 官方一致);`output_config.effort` 单独出现只设档位、不会打开思考;`budget_tokens` 折算成档位(小于 4096 为 low,4096~16384 为 medium,更高为 high),同时给了 `output_config.effort` 以后者为准。不支持思考的模型忽略这些参数,不报错;档位就近映射到模型实际提供的档位,各模型是否支持、默认值与档位见 `GET /v1/models?type=chat`。上游产出思考时返回 thinking 块(每一轮的 thinking 排在该轮的 text / tool_use 之前;多轮搜索回路时 thinking 与 text 可能交替出现),签名为占位值 `sichang-unsigned`,不可用于校验,不要把这类块转发给真正的 Anthropic API;`thinking.display: "omitted"` 时块照发但 `thinking` 文本为空。思考 token 按输出价计费。
+        错误体为 Anthropic 格式 `{ type: "error", error: { type, message } }`:余额不足 402 billing_error、限流 429 rate_limit_error、上游不可用 529 overloaded_error。
+        请求体超过 4.5 MB 时由平台直接返回 413(纯文本)。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, messages]
+              additionalProperties: true
+              properties:
+                model: { type: string }
+                max_tokens: { type: integer, minimum: 1 }
+                system: {}
+                messages: { type: array, items: { type: object, additionalProperties: true } }
+                tools: { type: array, items: { type: object, additionalProperties: true } }
+                tool_choice: { type: object, additionalProperties: true }
+                thinking:
+                  type: object
+                  additionalProperties: true
+                  description: "思考开关:{type: enabled, budget_tokens} / {type: adaptive} / {type: disabled};display: omitted 时 thinking 块的文本为空。不传 = 不思考;不支持思考的模型忽略"
+                  properties:
+                    type: { type: string, enum: [enabled, adaptive, disabled] }
+                    budget_tokens: { type: integer, minimum: 1 }
+                    display: { type: string, enum: [summarized, omitted] }
+                output_config:
+                  type: object
+                  additionalProperties: true
+                  description: "effort 设思考档位,单独出现不会打开思考;不支持思考的模型忽略"
+                  properties:
+                    effort: { type: string, enum: [low, medium, high, xhigh, max] }
+                stream: { type: boolean }
+                temperature: { type: number }
+                top_p: { type: number }
+                stop_sequences: { type: array, items: { type: string } }
+      responses:
+        "200":
+          description: Anthropic message 对象,或 stream=true 时的 SSE 事件流
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+            text/event-stream:
+              schema: { type: string }
+  /v1/messages/count_tokens:
+    post:
+      tags: [chat]
+      summary: 估算 Anthropic Messages 请求的输入 token 数
+      description: 请求体同 /v1/messages;返回估算值,不审核、不扣费、不调用模型。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: 估算结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  input_tokens: { type: integer }
+  /v1/jobs/{id}:
+    get:
+      tags: [jobs]
+      summary: 查询单个任务(可长轮询)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: wait
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 30, default: 0 }
+          description: "最多等待秒数;到终态或超时即返回"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JobEnvelope" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/jobs:
+    get:
+      tags: [jobs]
+      summary: 列出任务(含网页端提交的,按 origin 区分)
+      parameters:
+        - name: type
+          in: query
+          schema: { type: string, enum: [image, video] }
+        - name: status
+          in: query
+          schema: { type: string, enum: [QUEUED, PROCESSING, COMPLETED, FAILED, EXPIRED] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: "上一页的 nextCursor"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs, nextCursor]
+                properties:
+                  jobs:
+                    type: array
+                    items: { $ref: "#/components/schemas/Job" }
+                  nextCursor: { type: string, nullable: true }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: "API Key,形如 sc_ 开头的 46 字符;在 /settings?tab=api 创建"
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, maxLength: 128 }
+      description: "1–128 个可见 ASCII 字符。同键同体重放返回同一个 job(200 + Idempotent-Replayed: true);同键异体 409。建议每次提交都带 UUID。"
+  responses:
+    Error:
+      description: 统一错误体
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [VALIDATION_ERROR, IDEMPOTENCY_KEY_INVALID, UNAUTHENTICATED, CREDITS_EXHAUSTED, ACCOUNT_SUSPENDED, API_NOT_ELIGIBLE, API_DISABLED, SCOPE_DENIED, NOT_FOUND, IDEMPOTENCY_IN_FLIGHT, IDEMPOTENCY_MISMATCH, IDEMPOTENCY_JOB_MISSING, EXPIRED, CONTENT_VIOLATION, RATE_LIMITED, CONCURRENCY_LIMIT, DAILY_CAP_REACHED, INTERNAL_ERROR, MODERATION_UNAVAILABLE, UPSTREAM_UNAVAILABLE]
+            message: { type: string }
+            details: { type: object, additionalProperties: true }
+    Me:
+      type: object
+      properties:
+        userId: { type: string }
+        credits: { type: integer }
+        subscriptionCredits: { type: integer }
+        subscription:
+          type: object
+          nullable: true
+          properties:
+            tier: { type: string }
+            status: { type: string }
+        key:
+          type: object
+          properties:
+            prefix: { type: string }
+            last4: { type: string }
+            scopes:
+              type: array
+              items: { type: string, enum: [image, video, chat] }
+            expiresAt: { type: string, format: date-time, nullable: true }
+        limits:
+          type: object
+          properties:
+            dailyCreditCap: { type: integer }
+            dailyCreditsUsed: { type: integer }
+            scopes:
+              type: object
+              additionalProperties:
+                type: object
+                properties:
+                  submitPerMinute: { type: integer }
+                  concurrency: { type: integer }
+    JobEnvelope:
+      type: object
+      required: [job]
+      properties:
+        job: { $ref: "#/components/schemas/Job" }
+    Job:
+      type: object
+      required: [id, type, origin, status, model, prompt, credits, error, outputs, createdAt, completedAt]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [image, video] }
+        origin: { type: string, enum: [api, web] }
+        status: { type: string, enum: [QUEUED, PROCESSING, COMPLETED, FAILED, EXPIRED] }
+        model: { type: string, nullable: true }
+        prompt: { type: string, nullable: true }
+        credits:
+          type: object
+          properties:
+            charged: { type: integer }
+            refunded: { type: integer }
+        error:
+          type: object
+          nullable: true
+          properties:
+            code: { type: string }
+            message: { type: string }
+        outputs:
+          type: array
+          items:
+            type: object
+            properties:
+              url: { type: string, format: uri, description: "15 分钟预签名,内联查看" }
+              downloadUrl: { type: string, format: uri, description: "15 分钟预签名,attachment 下载" }
+              contentType: { type: string, nullable: true }
+              expiresAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time, nullable: true }
